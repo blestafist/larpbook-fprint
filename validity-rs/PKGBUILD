@@ -1,0 +1,61 @@
+pkgname=validity-rs
+pkgver=0.1.4
+pkgrel=1
+pkgdesc='Native Validity 138a:0097 fingerprint daemon for Artix Dinit'
+arch=(x86_64)
+url='https://github.com/outlookhazy/validity-rs'
+license=(MIT)
+depends=(glibc libgcc dbus dinit-rc elogind-dinit udev esysusers)
+makedepends=(rust)
+optdepends=('fprintd-clients: enrollment, verification, and PAM')
+conflicts=(fprintd open-fprintd)
+options=(!debug)
+_commit=e58e281db9cb02c65d548968dde750a571d05131
+source=("$pkgname-$pkgver.tar.gz::https://codeload.github.com/outlookhazy/validity-rs/tar.gz/$_commit"
+        hardening.patch
+        validity-rs.dinit
+        validity-rs.sysusers
+        65-validity-rs.rules
+        net.reactivated.Fprint.conf)
+sha256sums=('2b64018583de45283c3f387e7af0763e9ad230c41ef6ffa8268e0dac962383d4'
+            'c6d1958ab89d55f78437c4810230e04a8f745b25e581c535444763c7c77fc173'
+            '7e9292d61ae238f618b99ad9e411ef673c312f03edfffcb920ecbcb4a54f7c4d'
+            '1ffc372c20d2b0fc063cb690b0fe8f17b0dd2917c8634f4ec7dddd3d05a67586'
+            '2e033e473f0339d79d9504ff4203af7ee5c57f5d7238a8441039ee3d94652d10'
+            '950610b123192b58971d45eaf82bad9d5e979562d72b8dea5507e605967247b0')
+
+prepare() {
+  cd "$srcdir/$pkgname-$_commit"
+  patch -Np1 -i "$srcdir/hardening.patch"
+}
+
+_cargo_env() {
+  export CARGO_HOME="${VALIDITY_CARGO_HOME:-$srcdir/cargo-home}"
+  export CARGO_TARGET_DIR="${VALIDITY_CARGO_TARGET_DIR:-$srcdir/cargo-target}"
+  export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols
+  export CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=thin
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+}
+
+build() {
+  cd "$srcdir/$pkgname-$_commit"
+  _cargo_env
+  cargo build --release --locked -j 2
+}
+
+check() {
+  cd "$srcdir/$pkgname-$_commit"
+  _cargo_env
+  cargo test --release --locked -j 2
+}
+
+package() {
+  cd "$srcdir/$pkgname-$_commit"
+  _cargo_env
+  install -Dm755 "$CARGO_TARGET_DIR/release/validity-rs" "$pkgdir/usr/lib/validity-rs/validity-rs"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$srcdir/validity-rs.dinit" "$pkgdir/usr/lib/dinit.d/validity-rs"
+  install -Dm644 "$srcdir/validity-rs.sysusers" "$pkgdir/usr/lib/sysusers.d/validity-rs.conf"
+  install -Dm644 "$srcdir/65-validity-rs.rules" "$pkgdir/usr/lib/udev/rules.d/65-validity-rs.rules"
+  install -Dm644 "$srcdir/net.reactivated.Fprint.conf" "$pkgdir/usr/share/dbus-1/system.d/net.reactivated.Fprint.conf"
+}

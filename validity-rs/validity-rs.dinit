@@ -1,0 +1,17 @@
+type = process
+command = /usr/lib/dinit/dbus-wait-for -s -f 4 -n net.reactivated.Fprint -t 30 /usr/lib/validity-rs/validity-rs
+run-as = validity-rs
+working-dir = /
+depends-on = dbus
+depends-on = elogind
+depends-on = udevd
+depends-on = udev-trigger
+ready-notification = pipefd:4
+start-timeout = 35
+stop-timeout = 5
+restart = on-failure
+restart-delay = 3
+restart-limit-interval = 60
+restart-limit-count = 3
+log-type = buffer
+log-buffer-size = 32768

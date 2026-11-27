@@ -1,0 +1,181 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -30,7 +30,7 @@
+     });
+ }
+ 
+-#[tokio::main]
++#[tokio::main(flavor = "current_thread")]
+ async fn main() -> Result<(), Box<dyn std::error::Error>> {
+     println!("=== Validity 138a:0097 Fingerprint Daemon ===");
+     println!("Initializing sensor hardware...");
+@@ -39,6 +39,10 @@
+         .map_err(|e| format!("Failed to initialize sensor: {}", e))?;
+     println!("Sensor initialized! Windsor storage ID: {}", driver.stg_id);
+ 
++    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--probe") {
++        return Ok(());
++    }
++
+     let slept_flag = driver.slept_flag();
+     let driver_arc = Arc::new(tokio::sync::Mutex::new(driver));
+     let device_path: zbus::OwnedObjectPath = "/net/reactivated/Fprint/Device/0".try_into()?;
+--- a/src/dbus.rs
++++ b/src/dbus.rs
+@@ -174,6 +174,25 @@
+     pub sender: String,
+     pub username: String,
+     pub uid: u32,
++    pub caller_uid: u32,
++}
++
++fn require_admin(uid: u32) -> Result<(), FprintError> {
++    if uid != 0 {
++        return Err(FprintError::PermissionDenied(
++            "An administrator must change fingerprint enrollment".into(),
++        ));
++    }
++    Ok(())
++}
++
++fn private_emitter(
++    emitter: &SignalEmitter<'_>,
++    claim: &Claim,
++) -> Result<SignalEmitter<'static>, FprintError> {
++    let recipient = zbus::names::BusName::try_from(claim.sender.clone())
++        .map_err(|_| FprintError::PermissionDenied("Invalid claim sender".into()))?;
++    Ok(emitter.to_owned().set_destination(recipient))
+ }
+ 
+ pub struct OperationCancel {
+@@ -407,6 +426,7 @@
+             sender: caller_sender,
+             username: target_user,
+             uid: target_uid,
++            caller_uid,
+         });
+         drop(claim_guard);
+         self.touch_activity();
+@@ -459,6 +479,7 @@
+         username: &str,
+     ) -> Result<(), FprintError> {
+         let (_caller_sender, caller_uid) = get_caller_info(conn, &hdr).await?;
++        require_admin(caller_uid)?;
+         let (_target_user, target_uid) = resolve_target_user(caller_uid, username, "delete prints")?;
+ 
+         let res = async {
+@@ -478,6 +499,7 @@
+         #[zbus(header)] hdr: zbus::message::Header<'_>,
+     ) -> Result<(), FprintError> {
+         let claim = self.claim_for(&caller_sender(&hdr)?)?;
++        require_admin(claim.caller_uid)?;
+ 
+         let res = async {
+             let mut driver = self.driver.lock().await;
+@@ -497,6 +519,7 @@
+         finger_name: &str,
+     ) -> Result<(), FprintError> {
+         let claim = self.claim_for(&caller_sender(&hdr)?)?;
++        require_admin(claim.caller_uid)?;
+         let subtype = match finger_name_to_id(finger_name) {
+             Some(id) if id != 0 => id,
+             _ => return Err(FprintError::InvalidFingername(format!("Invalid finger name: {}", finger_name))),
+@@ -526,6 +549,10 @@
+         finger_name: &str,
+     ) -> Result<(), FprintError> {
+         let claim = self.claim_for(&caller_sender(&hdr)?)?;
++        let emitter = private_emitter(&emitter, &claim)?;
++        let selected_finger = if finger_name.is_empty() { "any" } else { finger_name };
++        let subtype = finger_name_to_id(selected_finger)
++            .ok_or_else(|| FprintError::InvalidFingername("Unknown finger name".into()))?;
+ 
+         // When the laptop lid is closed (clamshell / docked mode), the palmrest sensor cannot
+         // be reached. Emit `verify-disconnected` without waking USB or printing a finger prompt
+@@ -586,7 +613,7 @@
+         let driver = self.driver.clone();
+         let device = self.clone();
+         let emitter_clone = emitter.to_owned();
+-        let selected_finger = if finger_name.is_empty() { "any" } else { finger_name }.to_string();
++        let selected_finger = selected_finger.to_string();
+         let uid = claim.uid;
+ 
+         tokio::spawn(async move {
+@@ -630,7 +657,9 @@
+                     Ok(()) => {
+                         // Tag 1 returned by the chip is the Windsor user record dbid
+                         let result = match d.match_finger().await {
+-                            Ok((matched_uid, _subtype)) if matched_uid == user_info.dbid as u32 => "verify-match",
++                            Ok((matched_uid, matched_subtype))
++                                if matched_uid == user_info.dbid as u32
++                                    && (subtype == 0 || subtype == matched_subtype) => "verify-match",
+                             _ => "verify-no-match",
+                         };
+                         let _ = d.led_glow(false).await;
+@@ -693,6 +722,8 @@
+         finger_name: &str,
+     ) -> Result<(), FprintError> {
+         let claim = self.claim_for(&caller_sender(&hdr)?)?;
++        require_admin(claim.caller_uid)?;
++        let emitter = private_emitter(&emitter, &claim)?;
+ 
+         let subtype = match finger_name_to_id(finger_name) {
+             Some(id) if id != 0 => id,
+@@ -826,7 +857,7 @@
+                         .collect();
+                     (u.dbid, old)
+                 }
+-                _ => match d.new_user(uid).await {
++                Ok(None) => match d.new_user(uid).await {
+                     Ok(id) => (id, Vec::new()),
+                     Err(_) => {
+                         let _ = d.led_glow(false).await;
+@@ -836,6 +867,13 @@
+                         return;
+                     }
+                 },
++                Err(_) => {
++                    let _ = d.led_glow(false).await;
++                    let _ = Self::enroll_status(&emitter_clone, "enroll-unknown-error", true).await;
++                    drop(d);
++                    device.touch_activity();
++                    return;
++                }
+             };
+ 
+             match d.save_finger(user_id, subtype, &template, &tid).await {
+@@ -866,7 +904,7 @@
+         &self,
+         #[zbus(header)] hdr: zbus::message::Header<'_>,
+     ) -> Result<(), FprintError> {
+-        self.claim_for(&caller_sender(&hdr)?)?;
++        require_admin(self.claim_for(&caller_sender(&hdr)?)?.caller_uid)?;
+         self.stop_operation();
+         Ok(())
+     }
+@@ -917,6 +955,7 @@
+             sender: ":1.10".to_string(),
+             username: "root".to_string(),
+             uid: 0,
++            caller_uid: 0,
+         });
+         assert!(dev.is_claimed());
+         assert!(dev.claim_for(":1.10").is_ok());
+@@ -961,6 +1000,7 @@
+             sender: ":1.42".to_string(),
+             username: "root".to_string(),
+             uid: 0,
++            caller_uid: 0,
+         });
+ 
+         // Unrelated bus name disconnecting does nothing
+--- a/src/sensor.rs
++++ b/src/sensor.rs
+@@ -493,7 +493,7 @@
+                 let dec_fb = tls.parse_tls_response(&rsp_fb).map_err(|e| e.to_string())?;
+ 
+                 let entries = if dec_fb.len() >= 10 { LittleEndian::read_u32(&dec_fb[6..10]) as usize } else { 0 };
+-                let mut fb_ptr = &dec_fb[10..];
++                let mut fb_ptr = dec_fb.get(10..).unwrap_or_default();
+                 for _ in 0..entries {
+                     if fb_ptr.len() < 12 { break; }
+                     let len = LittleEndian::read_u16(&fb_ptr[4..6]) as usize;

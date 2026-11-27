@@ -1,0 +1,2 @@
+# T470s internal sensor: Intel xHCI controller, physical USB port 9.
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNELS=="0000:00:14.0", ATTR{devpath}=="9", ATTR{idVendor}=="138a", ATTR{idProduct}=="0097", OWNER:="root", GROUP:="validity-rs", MODE:="0660", ENV{MTP_NO_PROBE}="1", TEST=="power/control", ATTR{power/control}="auto"

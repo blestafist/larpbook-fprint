@@ -1,0 +1,48 @@
+pkgname=fprintd-clients
+pkgver=1.94.5
+pkgrel=1
+pkgdesc='Upstream fprintd command-line clients and PAM module, without the daemon'
+arch=(x86_64)
+url='https://gitlab.freedesktop.org/libfprint/fprintd'
+license=('GPL-2.0-or-later')
+depends=(glibc glib2 pam libelogind)
+makedepends=(glib2-devel)
+conflicts=(fprintd)
+options=(!debug)
+source=("fprintd-${pkgver}.tar.gz::${url}/-/archive/v${pkgver}/fprintd-v${pkgver}.tar.gz"
+        pam_fprintd_local.c)
+sha256sums=('a026ef34c31b25975275cc29a5e4eba2b54524769672095a5228098a08acd82c'
+            '2ae2cc9ea6546087ec19282c842266b2ccf30f676fb648fbe7d8889a7e45cd5a')
+
+build() {
+  cd "$srcdir/fprintd-v$pkgver"
+  printf '#define GETTEXT_PACKAGE "fprintd"\n' > config.h
+  gdbus-codegen --interface-prefix net.reactivated.Fprint. --c-namespace FprintDBus \
+    --c-generate-autocleanup all --glib-min-required 2.64 \
+    --generate-c-code fprintd-dbus src/net.reactivated.Fprint.{Manager,Device}.xml
+  local tool
+  local -a gio elogind
+  read -ra gio <<< "$(pkgconf --cflags --libs gio-unix-2.0)"
+  read -ra elogind <<< "$(pkgconf --cflags --libs libelogind pam)"
+  ${CC:-cc} $CPPFLAGS $CFLAGS -ffunction-sections -fdata-sections \
+    "${gio[@]}" -c fprintd-dbus.c -o fprintd-dbus.o
+  for tool in enroll verify list delete; do
+    ${CC:-cc} $CPPFLAGS $CFLAGS -ffunction-sections -fdata-sections \
+      -I. -Ipam "utils/$tool.c" fprintd-dbus.o "${gio[@]}" \
+      $LDFLAGS -Wl,--gc-sections -o "fprintd-$tool"
+  done
+  ${CC:-cc} $CPPFLAGS $CFLAGS -fPIC -shared -I. \
+    '-DLOCALEDIR="/usr/share/locale"' pam/pam_fprintd.c "${elogind[@]}" \
+    $LDFLAGS -Wl,--version-script,pam/pam_fprintd.ver -Wl,--no-undefined -o pam_fprintd.so
+  ${CC:-cc} $CPPFLAGS $CFLAGS -Wall -Wextra -fPIC -shared \
+    "$srcdir/pam_fprintd_local.c" -lpam $LDFLAGS -Wl,--no-undefined -o pam_fprintd_local.so
+  nm -D --defined-only pam_fprintd.so | grep -q ' pam_sm_authenticate'
+  nm -D --defined-only pam_fprintd_local.so | grep -q ' pam_sm_authenticate'
+}
+
+package() {
+  cd "$srcdir/fprintd-v$pkgver"
+  install -Dm755 -t "$pkgdir/usr/bin" fprintd-{enroll,verify,list,delete}
+  install -Dm755 pam_fprintd.so "$pkgdir/usr/lib/security/pam_fprintd.so"
+  install -Dm755 pam_fprintd_local.so "$pkgdir/usr/lib/security/pam_fprintd_local.so"
+}

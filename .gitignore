@@ -1,0 +1,7 @@
+/dist/
+**/pkg/
+**/src/
+*.pkg.tar.*
+*.tar.gz
+__pycache__/
+serial.env

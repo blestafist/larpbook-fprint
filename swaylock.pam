@@ -1,0 +1,13 @@
+#%PAM-1.0
+# Swaylock starts PAM only after Enter. Try the sensor, then the submitted password.
+auth       requisite                   pam_nologin.so
+auth       requisite                   pam_shells.so
+auth       requisite                   pam_faillock.so      preauth
+auth       [success=4 default=ignore]  pam_fprintd.so       max-tries=1 timeout=12
+auth       [success=ignore default=1]  pam_fprintd_local.so empty
+auth       requisite                   pam_deny.so
+auth       [success=1 default=bad]     pam_unix.so          try_first_pass nullok
+auth       [default=die]               pam_faillock.so      authfail
+auth       optional                    pam_permit.so
+auth       required                    pam_env.so
+auth       required                    pam_faillock.so      authsucc

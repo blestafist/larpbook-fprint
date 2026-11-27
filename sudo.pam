@@ -1,0 +1,13 @@
+#%PAM-1.0
+# Retain the system-auth faillock, password fallback, and account/session rules.
+auth       requisite                   pam_faillock.so      preauth
+auth       [success=ignore default=2]  pam_exec.so quiet quiet_log type=auth seteuid /usr/bin/python3 -I /etc/validity-rs/foot-auth.py
+auth       [success=ignore default=1]  pam_fprintd.so       max-tries=1 timeout=8
+auth       [success=2 default=ignore]  pam_exec.so quiet quiet_log type=auth seteuid /usr/bin/python3 -I /etc/validity-rs/foot-auth.py
+auth       [success=1 default=bad]     pam_unix.so          try_first_pass nullok
+auth       [default=die]               pam_faillock.so      authfail
+auth       optional                    pam_permit.so
+auth       required                    pam_env.so
+auth       required                    pam_faillock.so      authsucc
+account    include                     system-auth
+session    include                     system-auth

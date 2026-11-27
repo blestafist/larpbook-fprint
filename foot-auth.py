@@ -1,0 +1,101 @@
+"""Authorize a biometric prompt only for foreground, interactive sudo."""
+
+import json
+import os
+from pathlib import Path
+import pwd
+import socket
+import stat
+import struct
+
+
+PROC = Path("/proc")
+
+
+def proc_fields(pid):
+    tail = (PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+    return tuple(map(int, tail[1:6]))  # parent, group, session, tty, foreground group
+
+
+def executable(pid, path):
+    return (PROC / str(pid) / "exe").samefile(path)
+
+
+def peer_windows(address, uid, seat_tty, seat_session):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(0.25)
+        connection.connect(str(address))
+        pid, peer_uid, _ = struct.unpack(
+            "3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        if peer_uid != uid or not executable(pid, "/usr/bin/niri"):
+            return []
+        _, group, session, tty, _ = proc_fields(pid)
+        if tty != seat_tty or session != seat_session or group != session:
+            return []
+        connection.sendall(b'"Windows"\n')
+        with connection.makefile("rb") as reply:
+            line = reply.readline(131072)
+        if not line.endswith(b"\n"):
+            return []
+        return json.loads(line)["Ok"]["Windows"]
+
+
+def allowed():
+    if os.geteuid() != 0 or os.environ.get("PAM_SERVICE") != "sudo":
+        return False
+    if os.environ.get("PAM_RHOST") not in (None, "", "localhost"):
+        return False
+    uid = pwd.getpwnam(os.environ["PAM_USER"]).pw_uid
+    sudo = os.getppid()
+    if not executable(sudo, "/usr/bin/sudo"):
+        return False
+    parent, group, session, tty, foreground = proc_fields(sudo)
+    if not tty or group != sudo or foreground != group or parent != session:
+        return False
+    session_dir = PROC / str(session)
+    if session_dir.stat().st_uid != uid:
+        return False
+    stdin = (PROC / str(sudo) / "fd/0").stat()
+    if not stat.S_ISCHR(stdin.st_mode) or stdin.st_rdev != tty:
+        return False
+
+    active = Path("/sys/class/tty/tty0/active").read_text().strip()
+    if not active.startswith("tty") or not active[3:].isascii() or not active[3:].isdigit():
+        return False
+    seat_tty = os.makedev(4, int(active[3:]))
+    if tty == seat_tty:
+        return True
+
+    # Require sudo to be a direct job of the interactive shell in an actual
+    # Foot window, not merely a process that can allocate its own PTY.
+    if not executable(session, "/usr/bin/fish"):
+        return False
+    foot, _, _, shell_tty, fg = proc_fields(session)
+    if shell_tty != tty or fg != sudo or not executable(foot, "/usr/bin/foot"):
+        return False
+    if (PROC / str(foot)).stat().st_uid != uid:
+        return False
+    _, _, seat_session, foot_tty, _ = proc_fields(foot)
+    if foot_tty != seat_tty:
+        return False
+
+    runtime = Path(f"/run/user/{uid}")
+    if runtime.stat().st_uid != uid:
+        return False
+    for address in runtime.glob("niri.*.sock"):
+        try:
+            windows = peer_windows(address, uid, seat_tty, seat_session)
+            matching = [item for item in windows if item.get("pid") == foot]
+            if len(matching) == 1 and matching[0].get("is_focused") is True:
+                return proc_fields(sudo) == (parent, group, session, tty, foreground)
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            continue
+    return False
+
+
+try:
+    permitted = allowed()
+except (OSError, ValueError, KeyError):
+    permitted = False
+raise SystemExit(0 if permitted else 1)
