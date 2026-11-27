@@ -1,4 +1,4 @@
-"""Authorize a biometric prompt only for foreground, interactive sudo."""
+"""Allow biometrics only for foreground sudo or the local tty1 login."""
 
 import json
 import os
@@ -19,6 +19,25 @@ def proc_fields(pid):
 
 def executable(pid, path):
     return (PROC / str(pid) / "exe").samefile(path)
+
+
+def allowed_login():
+    if os.environ.get("PAM_RHOST") or os.environ.get("PAM_TTY") != "/dev/tty1":
+        return False
+    if pwd.getpwnam(os.environ["PAM_USER"]).pw_uid != 1000:
+        return False
+    login = os.getppid()
+    if not executable(login, "/usr/bin/login"):
+        return False
+    _, group, _, tty, foreground = proc_fields(login)
+    if tty != os.makedev(4, 1) or group <= 0 or group != foreground:
+        return False
+    stdin = (PROC / str(login) / "fd/0").stat()
+    return (
+        stat.S_ISCHR(stdin.st_mode)
+        and stdin.st_rdev == tty
+        and Path("/sys/class/tty/tty0/active").read_text().strip() == "tty1"
+    )
 
 
 def peer_windows(address, uid, seat_tty, seat_session):
@@ -42,7 +61,12 @@ def peer_windows(address, uid, seat_tty, seat_session):
 
 
 def allowed():
-    if os.geteuid() != 0 or os.environ.get("PAM_SERVICE") != "sudo":
+    if os.geteuid() != 0:
+        return False
+    service = os.environ.get("PAM_SERVICE")
+    if service == "login":
+        return allowed_login()
+    if service != "sudo":
         return False
     if os.environ.get("PAM_RHOST") not in (None, "", "localhost"):
         return False

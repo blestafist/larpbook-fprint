@@ -54,9 +54,23 @@ Run `fprintd-list "$USER"` and `fprintd-verify -f right-index-finger "$USER"`. A
 
 ## 3. Enable authentication only after `verify-match`
 
-- Keep a privileged shell available for rollback. Back up `/etc/pam.d/sudo` and `/etc/pam.d/swaylock` to a new root-only directory, such as `/var/backups/artix-fingerprint-pam/`. Never overwrite an earlier backup.
-- Compare `sudo.pam` and `swaylock.pam` against the current Artix PAM stack. If it differs from the tested stock stack, merge the changes rather than replacing local policy. Preserve password authentication, `pam_faillock`, and the existing account/session checks.
-- Install `foot-auth.py` as root-owned mode `0600` at `/etc/validity-rs/foot-auth.py`; install the reviewed PAM files as root-owned mode `0644`. The helper permits sudo fingerprints on the active console or when sudo runs directly under fish in the foreground Foot window in Niri. SSH, redirected input and background jobs remain password-only.
+- Keep a privileged shell available for rollback. Back up `/etc/pam.d/{sudo,swaylock,login}` to a root-only directory, such as `/var/backups/artix-fingerprint-pam/`. Back up `/etc/validity-rs/foot-auth.py` too if you are updating an existing setup. Never overwrite an earlier backup.
+- Compare `sudo.pam`, `swaylock.pam` and `login.pam` against the current Artix PAM stack. If it differs from the tested stock stack, merge the changes rather than replacing local policy. Preserve password authentication, `pam_faillock`, and the existing account/session checks.
+- Install `foot-auth.py` as root-owned mode `0600` at `/etc/validity-rs/foot-auth.py`; install the reviewed PAM files at `/etc/pam.d/{sudo,swaylock,login}` as root-owned mode `0644`. The helper permits sudo fingerprints on the active console or when sudo runs directly under fish in the foreground Foot window in Niri. SSH, redirected input and background jobs remain password-only.
 - From the focused Foot window, test `sudo -k; sudo -v` with a finger, then test the password fallback. For swaylock, start `swaylock`, press Enter with no password and touch the reader. A typed password is checked if fingerprint verification fails or times out. Restore the backups if either fallback fails.
 
-The original Niri shortcut was `Super+Alt+L { spawn "swaylock"; }` inside `binds { … }`. Enrollment, verification, sudo in Foot, swaylock unlock and a Dinit service restart all passed on the original installation. Full suspend and reboot were not tested; ask for approval before testing either.
+## 4. Console login after boot
+
+This machine uses `agetty` on `tty1`, not a display manager. At `login:`, type your normal username, press Enter, and touch the fingerprint reader when prompted. If the driver is unavailable, the scan fails, or the eight-second scan times out, enter the normal password. Only UID `1000` on the active physical `tty1` can use a fingerprint at login. The guard checks the actual `/usr/bin/login` process and console both before and after the scan. If restoring with a different UID, review that restriction and the on-chip enrollment rather than broadening the policy. Other VTs use the original password stack; `Ctrl+Alt+F2` is a recovery option. Do not add the fingerprint module to `system-auth` or change the remote login stack.
+
+On this laptop `~/.config/fish/config.fish` starts the compositor after login:
+
+```fish
+if test (tty) = /dev/tty1; and not set -q WAYLAND_DISPLAY
+    exec dbus-run-session niri --session
+end
+```
+
+The original Niri shortcut was `Super+Alt+L { spawn "swaylock"; }` inside `binds { … }`. No change to either file is required to enable console authentication on the existing install. Enrollment, verification, sudo in Foot, swaylock unlock and a Dinit service restart all passed on the original installation. Full console login, suspend and reboot need a separate live test; ask before ending the user's running session, rebooting, or suspending.
+
+To roll back console authentication, restore the backed-up `/etc/pam.d/login`. Before removing the fingerprint packages or helper, restore all three PAM files.
