@@ -1,76 +1,168 @@
-# ThinkPad T470s fingerprint restore for Artix/Dinit
+# ThinkPad T470s fingerprint reader on Artix/Dinit
 
-This repository is a restore recipe for an AI agent or a human. The tested target is an x86_64 ThinkPad T470s with USB sensor `138a:0097`, Artix Linux, Dinit and elogind. It contains the local Rust patch for upstream `validity-rs` 0.1.4, two PKGBUILDs, and the PAM configuration used on this laptop. It does not contain firmware, binaries, credentials, or fingerprints.
+Build and install a fingerprint driver for the ThinkPad T470s with the Validity
+`138a:0097` reader on x86_64 Artix Linux with Dinit and elogind. The setup uses an
+**already provisioned reader**. Fingerprint authentication for sudo, swaylock,
+and local console login is optional.
 
-## 1. Confirm the target and build
+## 1. Build and install the packages
 
-Verify `ps -p 1 -o comm=` reports `dinit` and `lsusb -d 138a:0097` finds the internal reader. Do not install systemd, reset the reader, flash firmware, or erase fingerprints. If this is a different laptop, review the USB-port-specific udev rule before proceeding.
+Check that the first command prints `dinit` and that the second finds the reader.
 
-Install missing build dependencies with pacman: `base-devel`, `rust`, `glib2-devel`. The running system also needs `dbus-dinit`, `elogind-dinit`, `python` and, for the lock screen, `swaylock`. Use `--needed` and avoid partial upgrades. The clients use the existing `libelogind`; no `libfprint`, `open-fprintd`, or extra Python packages are required.
-
-From the repository root, run this in **Bash** as a regular user (not root):
-
-```bash
-set -e
-work=$(mktemp -d)
-mkdir "$work/packages"
-for name in fprintd-clients validity-rs; do
-    cp -R "$name" "$work/$name"
-    (cd "$work/$name" && PKGDEST="$work/packages" makepkg)
-done
-sudo pacman -U -- "$work/packages/"*.pkg.tar.zst
-rm -rf -- "$work"  # only the temporary directory created above
+```sh
+ps -p 1 -o comm=
+lsusb -d 138a:0097
 ```
 
-`validity-rs/hardening.patch` is applied by the PKGBUILD. It restricts fingerprint enrollment and deletion to administrators and sends verification results only to the claiming client. Both sources are pinned and checksummed. You can save the resulting package files separately to skip recompilation on a compatible Artix installation.
+If `lsusb` is missing, it is included in `usbutils` below. Install the
+prerequisites and run the installer as your normal user.
 
-## 2. Start the driver before touching PAM
+```sh
+sudo pacman -Syu --needed base-devel git rust glib2-devel dbus-dinit elogind-dinit python usbutils
+git clone https://github.com/blestafist/larpbook-fprint.git
+cd larpbook-fprint
+./install.sh
+```
 
-The package installs the service, system-bus policy, udev rule and dedicated `validity-rs` user. The reader was already provisioned; the unprivileged driver only needs the machine's DMI serial to open the existing pairing. **Do not print or commit the serial.** On a fresh install, as root:
+The installer builds `fprintd-clients` and `validity-rs` in a temporary directory
+and installs both with one `sudo pacman -U` transaction. It uses the existing
+PKGBUILDs and leaves service activation and PAM setup to the steps below.
+Review any pacman conflict prompt before proceeding. An existing `fprintd` or
+`open-fprintd` installation can conflict with these packages.
+
+## 2. Start the driver
+
+The Dinit service runs as `validity-rs`. It needs the machine's DMI product
+serial to open the reader's existing pairing. The commands below keep the
+serial in a root-only file. Keep that file out of logs and Git.
+
+This is the **first-time setup**. If either config file already exists, review
+it and reuse the existing setup where applicable. The udev rule matches physical
+port 9 on USB controller `0000:00:14.0`. If only the USB bus number differs,
+replace `1-9` in the block with the matching sysfs device. For another physical
+port or controller, see [AGENTS.md](AGENTS.md#differences-from-the-tested-laptop).
+
+Run this block from Bash. If your login shell is Fish, enter `bash` first.
 
 ```bash
-set -e
+sudo bash <<'BASH'
+set -euo pipefail
 umask 077
-install -d -m 700 /etc/validity-rs
-test ! -e /etc/validity-rs/serial.env
-test ! -e /etc/dinit.d/validity-rs
-serial=$(cat /sys/class/dmi/id/product_serial)
-[[ $serial =~ ^[a-zA-Z0-9._-]+$ ]]
-printf 'VALIDITY_SERIAL=%s\n' "$serial" > /etc/validity-rs/serial.env
-install -m 644 /usr/lib/dinit.d/validity-rs /etc/dinit.d/validity-rs
-printf 'env-file = /etc/validity-rs/serial.env\n' >> /etc/dinit.d/validity-rs
+
+device=/sys/bus/usb/devices/1-9
+if [[ ! -r $device/idVendor || $(< "$device/idVendor") != 138a ||
+      $(< "$device/idProduct") != 0097 || $(< "$device/devpath") != 9 ||
+      $(readlink -f -- "$device") != */0000:00:14.0/* ]]; then
+    printf 'The reader does not match the expected USB path. Check %s.\n' "$device" >&2
+    exit 1
+fi
+
+serial_file=/etc/validity-rs/serial.env
+service_file=/etc/dinit.d/validity-rs
+for path in "$serial_file" "$service_file"; do
+    if [[ -e $path || -L $path ]]; then
+        printf 'Existing file: %s. Review it before continuing.\n' "$path" >&2
+        exit 1
+    fi
+done
+
+serial=$(< /sys/class/dmi/id/product_serial)
+if [[ ! $serial =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    printf 'The DMI product serial is missing or has an unexpected format.\n' >&2
+    exit 1
+fi
+install -d -m 0700 /etc/validity-rs
+printf 'VALIDITY_SERIAL=%s\n' "$serial" > "$serial_file"
+install -m 0644 /usr/lib/dinit.d/validity-rs "$service_file"
+printf 'env-file = %s\n' "$serial_file" >> "$service_file"
+
 udevadm control --reload
-udevadm trigger --action=change /sys/bus/usb/devices/1-9
+udevadm trigger --action=change "$device"
 udevadm settle --timeout=10
 dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig
 dinit-check -s validity-rs
 dinitctl start validity-rs
 dinitctl enable validity-rs
+BASH
 ```
 
-If the USB bus number has changed, find the matching `138a:0097` sysfs device on physical port 9 of PCI controller `0000:00:14.0` and substitute its path for `1-9`. If a config already exists, inspect it rather than overwriting it. On startup errors run `sudo dinitctl catlog validity-rs`; don't restart D-Bus or factory-reset the reader to troubleshoot.
+If startup fails, inspect `sudo dinitctl catlog validity-rs`. Once the config
+files exist, fix the failed step and continue from it. Keep the existing
+pairing and fingerprints intact during troubleshooting.
 
-Run `fprintd-list "$USER"` and `fprintd-verify -f right-index-finger "$USER"`. Ask the user to touch the sensor. Existing enrollment resides on the chip and is associated with the numeric Linux UID (originally `1000`), so it may survive an OS reinstall. If there is no enrollment for this UID, use `sudo fprintd-enroll -f right-index-finger "$USER"` and verify again. Do not replace an occupied finger slot without permission.
+## 3. Register or verify a fingerprint
 
-## 3. Enable authentication only after `verify-match`
+Run these commands as the user who will authenticate. Enrollment is stored
+on the reader against the account's numeric UID and may survive an OS reinstall.
 
-- Keep a privileged shell available for rollback. Back up `/etc/pam.d/{sudo,swaylock,login}` to a root-only directory, such as `/var/backups/artix-fingerprint-pam/`. Back up `/etc/validity-rs/foot-auth.py` too if you are updating an existing setup. Never overwrite an earlier backup.
-- Compare `sudo.pam`, `swaylock.pam` and `login.pam` against the current Artix PAM stack. If it differs from the tested stock stack, merge the changes rather than replacing local policy. Preserve password authentication, `pam_faillock`, and the existing account/session checks.
-- Install `foot-auth.py` as root-owned mode `0600` at `/etc/validity-rs/foot-auth.py`; install the reviewed PAM files at `/etc/pam.d/{sudo,swaylock,login}` as root-owned mode `0644`. The helper permits sudo fingerprints on the active console or when sudo runs directly under fish in the foreground Foot window in Niri. SSH, redirected input and background jobs remain password-only.
-- From the focused Foot window, test `sudo -k; sudo -v` with a finger, then test the password fallback. For swaylock, start `swaylock`, press Enter with no password and touch the reader. A typed password is checked if fingerprint verification fails or times out. Restore the backups if either fallback fails.
-
-## 4. Console login after boot
-
-This machine uses `agetty` on `tty1`, not a display manager. At `login:`, type your normal username, press Enter, and touch the fingerprint reader when prompted. If the driver is unavailable, the scan fails, or the eight-second scan times out, enter the normal password. Only UID `1000` on the active physical `tty1` can use a fingerprint at login. The guard checks the actual `/usr/bin/login` process and console both before and after the scan. If restoring with a different UID, review that restriction and the on-chip enrollment rather than broadening the policy. Other VTs use the original password stack; `Ctrl+Alt+F2` is a recovery option. Do not add the fingerprint module to `system-auth` or change the remote login stack.
-
-On this laptop `~/.config/fish/config.fish` starts the compositor after login:
-
-```fish
-if test (tty) = /dev/tty1; and not set -q WAYLAND_DISPLAY
-    exec dbus-run-session niri --session
-end
+```bash
+fprintd-list "$(id -un)"
+./register-fingerprint.sh
+fprintd-verify -f right-index-finger "$(id -un)"
 ```
 
-The original Niri shortcut was `Super+Alt+L { spawn "swaylock"; }` inside `binds { … }`. No change to either file is required to enable console authentication on the existing install. Enrollment, verification, sudo in Foot, swaylock unlock and a Dinit service restart all passed on the original installation. Full console login, suspend and reboot need a separate live test; ask before ending the user's running session, rebooting, or suspending.
+The registration script defaults to `right-index-finger`, skips an occupied
+slot, and uses sudo for the enrollment call. To use another finger, pass its
+name, for example `./register-fingerprint.sh left-index-finger`, and use the
+same name with `fprintd-verify`. Touch the sensor when prompted. A successful
+verification reports `verify-match`.
 
-To roll back console authentication, restore the backed-up `/etc/pam.d/login`. Before removing the fingerprint packages or helper, restore all three PAM files.
+## 4. Optional fingerprint authentication
+
+Keep an open root shell for recovery. Compare the repository PAM file with
+the installed policy for each service you plan to enable. If the installed
+stack is customized, merge the relevant entries and check the numeric PAM
+jumps. Preserve the password path, `pam_faillock`, and the existing account
+and session checks.
+
+Back up each PAM service you plan to change. This Bash example backs up
+`sudo`, `swaylock`, and `login` if present, along with any existing guard.
+
+```bash
+sudo mkdir -p /var/backups &&
+backup_dir=$(sudo mktemp -d /var/backups/larpbook-fprint-pam.XXXXXXXX) &&
+(
+    set -e
+    for file in /etc/pam.d/{sudo,swaylock,login} /etc/validity-rs/foot-auth.py; do
+        if sudo test -e "$file" || sudo test -L "$file"; then
+            sudo cp -a -- "$file" "$backup_dir/"
+        fi
+    done
+    printf 'Backups saved in %s\n' "$backup_dir"
+)
+```
+
+Enable one integration at a time, after `verify-match`. Install the local
+guard before enabling sudo or console login.
+
+```sh
+sudo install -o root -g root -m 0600 foot-auth.py /etc/validity-rs/foot-auth.py
+```
+
+| Integration | Install the reviewed configuration | Test both paths |
+| --- | --- | --- |
+| sudo | `sudo install -o root -g root -m 0644 sudo.pam /etc/pam.d/sudo` | From the active console or focused Foot window under Niri with Fish, run `sudo -k` and then `sudo -v`. Repeat with the password after the fingerprint attempt times out. |
+| swaylock | With swaylock installed, run `sudo install -o root -g root -m 0644 swaylock.pam /etc/pam.d/swaylock` | Press Enter at the lock screen, then touch the reader. Lock again and test a typed password without touching the reader. |
+| Console login | `sudo install -o root -g root -m 0644 login.pam /etc/pam.d/login` | At the active physical `tty1` login prompt, enter the username for UID `1000`, then touch the reader. On a separate attempt, wait for the eight-second scan to time out and enter the normal password. |
+
+The table uses the repository templates. If you merged a custom policy, install
+your reviewed version. Remote login and other virtual terminals keep their
+existing password policies.
+
+### Roll back
+
+From the recovery shell, restore the backup for each PAM service you enabled.
+For example, replace the path below with the one printed during the backup
+step and restore the service you changed.
+
+```sh
+sudo cp -a -- /var/backups/larpbook-fprint-pam.XXXXXXXX/sudo /etc/pam.d/sudo
+```
+
+If you enabled an integration whose PAM file did not previously exist, remove
+that added PAM file. Restore any previous `foot-auth.py` along with its
+corresponding PAM configuration. Restore all affected PAM services before
+removing the helper or either package.
+
+See [AGENTS.md](AGENTS.md) for the implementation map, hardware and session
+assumptions, and the recorded hardware checks.
