@@ -149,6 +149,21 @@ The table uses the repository templates. If you merged a custom policy, install
 your reviewed version. Remote login and other virtual terminals keep their
 existing password policies.
 
+### Sudo from paru in Foot
+
+Run `paru -Syu` directly in Fish in the focused Foot window. The guard checks
+that `/usr/bin/paru` is the foreground job and invokes `sudo pacman` itself.
+Leave `SudoLoop` disabled and use the default sudo and pacman settings in paru.
+Redirected input and background jobs use the password path. On an existing
+installation, back up and replace `foot-auth.py` using the steps above; no
+package rebuild or service restart is needed.
+
+Run `sudo -k; paru -Qk sudo` in focused Foot to test the fingerprint prompt
+with a read-only package file check. If sudo says `Sorry, try again.` without
+any prompt, check `faillock --user "$(id -un)"`. With the stock defaults, three
+failed passwords block both methods for ten minutes. Wait for the lock to
+expire before retesting.
+
 ### Roll back
 
 From the recovery shell, restore the backup for each PAM service you enabled.

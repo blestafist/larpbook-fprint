@@ -47,7 +47,7 @@ tested x86_64 ThinkPad T470s running Artix, Dinit, and elogind.
 | Pairing and templates | The reader was already provisioned, and templates were on the chip. | A replacement or unprovisioned reader is outside this restore recipe. An OS reinstall can keep the existing templates if the UID matches. List and verify the account's existing enrollment before adding anything. |
 | Host and service stack | Artix, Dinit, elogind, and the stock Artix PAM stacks. | Review the package dependencies, init units, and PAM baselines for that host. The existing Dinit unit and PAM templates are specific to the tested stack. |
 | Console login | `agetty` on active physical `tty1`, UID `1000`, and `/usr/bin/login`. | A different VT, account UID, or display manager requires a separate review of the guard and the login PAM service. The stock password path is available outside the configured fingerprint case. |
-| Desktop sudo | Focused Foot on Niri, with sudo running directly under the interactive Fish session in the foreground. An active physical console also qualifies. | Other terminals, shells, or compositors need their own session checks. Retain password authentication for unmatched sessions. |
+| Desktop sudo | Focused Foot on Niri, with sudo or `/usr/bin/paru` running as the foreground job of interactive Fish. Only paru's direct `sudo pacman` calls qualify. Direct sudo on the active physical console also qualifies. | Other terminals, shells, or compositors need their own session checks. Retain password authentication for unmatched sessions. |
 | swaylock | The PAM transaction starts on Enter. An empty submission triggers fingerprint-only behavior for that attempt. | Review the actual PAM service and password handling if the locker or its stack differs. Keep a separate recovery session while testing. |
 
 On the reference desktop, Fish starts Niri on `tty1` as follows. This is
@@ -63,7 +63,6 @@ end
 The original Niri lock-screen shortcut was
 `Super+Alt+L { spawn "swaylock"; }` inside `binds { … }`.
 
-The original restore notes record successful enrollment, verification, sudo in
-Foot, swaylock unlock, and a Dinit service restart. They leave full console
-login, suspend, and reboot as separate live checks. Coordinate any disruptive
-test with the person using the laptop.
+The reference laptop passed enrollment, verification, direct sudo in Foot,
+swaylock unlock, a Dinit service restart, and fingerprint login on `tty1`
+after reboot. Coordinate any disruptive test with the person using the laptop.

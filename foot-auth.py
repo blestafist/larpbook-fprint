@@ -21,6 +21,11 @@ def executable(pid, path):
     return (PROC / str(pid) / "exe").samefile(path)
 
 
+def has_terminal_input(pid, tty):
+    stdin = (PROC / str(pid) / "fd/0").stat()
+    return stat.S_ISCHR(stdin.st_mode) and stdin.st_rdev == tty
+
+
 def allowed_login():
     if os.environ.get("PAM_RHOST") or os.environ.get("PAM_TTY") != "/dev/tty1":
         return False
@@ -32,10 +37,8 @@ def allowed_login():
     _, group, _, tty, foreground = proc_fields(login)
     if tty != os.makedev(4, 1) or group <= 0 or group != foreground:
         return False
-    stdin = (PROC / str(login) / "fd/0").stat()
     return (
-        stat.S_ISCHR(stdin.st_mode)
-        and stdin.st_rdev == tty
+        has_terminal_input(login, tty)
         and Path("/sys/class/tty/tty0/active").read_text().strip() == "tty1"
     )
 
@@ -75,28 +78,41 @@ def allowed():
     if not executable(sudo, "/usr/bin/sudo"):
         return False
     parent, group, session, tty, foreground = proc_fields(sudo)
-    if not tty or group != sudo or foreground != group or parent != session:
+    if not tty or group <= 0 or foreground != group:
         return False
     session_dir = PROC / str(session)
     if session_dir.stat().st_uid != uid:
         return False
-    stdin = (PROC / str(sudo) / "fd/0").stat()
-    if not stat.S_ISCHR(stdin.st_mode) or stdin.st_rdev != tty:
+    if not has_terminal_input(sudo, tty):
         return False
 
     active = Path("/sys/class/tty/tty0/active").read_text().strip()
     if not active.startswith("tty") or not active[3:].isascii() or not active[3:].isdigit():
         return False
     seat_tty = os.makedev(4, int(active[3:]))
+    direct_sudo = parent == session and group == sudo
     if tty == seat_tty:
-        return True
+        return direct_sudo
 
-    # Require sudo to be a direct job of the interactive shell in an actual
-    # Foot window, not merely a process that can allocate its own PTY.
+    # Paru itself must be the shell's foreground job and start sudo directly
+    # for pacman. Its usual background refresh (`sudo -v`) is ineligible.
+    job_fields = (session, group, session, tty, foreground)
+    if not direct_sudo:
+        if parent != group or proc_fields(parent) != job_fields:
+            return False
+        if not executable(parent, "/usr/bin/paru") or (PROC / str(parent)).stat().st_uid != uid:
+            return False
+        if not has_terminal_input(parent, tty):
+            return False
+        args = (PROC / str(sudo) / "cmdline").read_bytes().split(b"\0", 2)
+        if len(args) < 2 or args[1] not in (b"pacman", b"/usr/bin/pacman"):
+            return False
+
+    # Check that the job belongs to fish in the actual focused Foot window.
     if not executable(session, "/usr/bin/fish"):
         return False
     foot, _, _, shell_tty, fg = proc_fields(session)
-    if shell_tty != tty or fg != sudo or not executable(foot, "/usr/bin/foot"):
+    if shell_tty != tty or fg != group or not executable(foot, "/usr/bin/foot"):
         return False
     if (PROC / str(foot)).stat().st_uid != uid:
         return False
@@ -112,7 +128,10 @@ def allowed():
             windows = peer_windows(address, uid, seat_tty, seat_session)
             matching = [item for item in windows if item.get("pid") == foot]
             if len(matching) == 1 and matching[0].get("is_focused") is True:
-                return proc_fields(sudo) == (parent, group, session, tty, foreground)
+                return (
+                    proc_fields(sudo) == (parent, group, session, tty, foreground)
+                    and (direct_sudo or proc_fields(parent) == job_fields)
+                )
         except (OSError, ValueError, KeyError, AttributeError, TypeError):
             continue
     return False
