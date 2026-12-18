@@ -1,6 +1,6 @@
 pkgname=fprintd-clients
 pkgver=1.94.5
-pkgrel=1
+pkgrel=2
 pkgdesc='Upstream fprintd command-line clients and PAM module, without the daemon'
 arch=(x86_64)
 url='https://gitlab.freedesktop.org/libfprint/fprintd'
@@ -10,9 +10,18 @@ makedepends=(glib2-devel)
 conflicts=(fprintd)
 options=(!debug)
 source=("fprintd-${pkgver}.tar.gz::${url}/-/archive/v${pkgver}/fprintd-v${pkgver}.tar.gz"
-        pam_fprintd_local.c)
+        pam_fprintd_local.c
+        pam-kbd-pulse.patch
+        kbd-pulse.sh)
 sha256sums=('a026ef34c31b25975275cc29a5e4eba2b54524769672095a5228098a08acd82c'
-            '2ae2cc9ea6546087ec19282c842266b2ccf30f676fb648fbe7d8889a7e45cd5a')
+            '2ae2cc9ea6546087ec19282c842266b2ccf30f676fb648fbe7d8889a7e45cd5a'
+            'cb232053cbfa2c7843d00f9bea2d36a68357c40daac29745d2b54c5a658df84f'
+            '1eaec59be18145f88242dac8e76c1a794f6b4a0be4f6b689a3703d2d613bd67e')
+
+prepare() {
+  cd "$srcdir/fprintd-v$pkgver"
+  patch -Np1 -i "$srcdir/pam-kbd-pulse.patch"
+}
 
 build() {
   cd "$srcdir/fprintd-v$pkgver"
@@ -45,4 +54,5 @@ package() {
   install -Dm755 -t "$pkgdir/usr/bin" fprintd-{enroll,verify,list,delete}
   install -Dm755 pam_fprintd.so "$pkgdir/usr/lib/security/pam_fprintd.so"
   install -Dm755 pam_fprintd_local.so "$pkgdir/usr/lib/security/pam_fprintd_local.so"
+  install -Dm755 "$srcdir/kbd-pulse.sh" "$pkgdir/usr/lib/fprintd/kbd-pulse"
 }

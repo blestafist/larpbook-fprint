@@ -1,0 +1,68 @@
+--- a/pam/pam_fprintd.c
++++ b/pam/pam_fprintd.c
+@@ -27,6 +27,8 @@
+ #include <stdint.h>
+ #include <unistd.h>
+ #include <sys/types.h>
++#include <sys/prctl.h>
++#include <sys/wait.h>
+ #include <string.h>
+ #include <syslog.h>
+ #include <time.h>
+@@ -81,6 +83,10 @@
+ #define MAX_TRIES_MATCH "max-tries="
+ #define TIMEOUT_MATCH "timeout="
+ 
++#ifndef KBD_PULSE_PATH
++#define KBD_PULSE_PATH "/usr/lib/fprintd/kbd-pulse"
++#endif
++
+ static bool debug = false;
+ static unsigned max_tries = DEFAULT_MAX_TRIES;
+ static unsigned timeout = DEFAULT_TIMEOUT;
+@@ -757,6 +763,33 @@
+   return 0;
+ }
+ 
++/* Pulse the keyboard backlight while waiting for a fingerprint. */
++static pid_t
++start_kbd_pulse (void)
++{
++  pid_t parent = getpid ();
++  pid_t pid = fork ();
++
++  if (pid != 0)
++    return pid;
++
++  prctl (PR_SET_PDEATHSIG, SIGTERM);
++  if (getppid () != parent)
++    _exit (0);
++  execl (KBD_PULSE_PATH, "kbd-pulse", (char *) NULL);
++  _exit (127);
++}
++
++static void
++stop_kbd_pulse (pid_t pid)
++{
++  if (pid <= 0)
++    return;
++
++  kill (pid, SIGTERM);
++  waitpid (pid, NULL, 0);
++}
++
+ static int
+ do_auth (pam_handle_t *pamh, const char *username)
+ {
+@@ -793,8 +826,11 @@
+ 
+   if (claim_device (pamh, bus, data->dev, username))
+     {
++      pid_t pulse = start_kbd_pulse ();
+       int ret = do_verify (bus, data);
+ 
++      stop_kbd_pulse (pulse);
++
+       /* Simply disconnect from bus if we return PAM_SUCCESS */
+       if (ret != PAM_SUCCESS)
+         release_device (pamh, bus, data->dev);

@@ -149,6 +149,12 @@ The table uses the repository templates. If you merged a custom policy, install
 your reviewed version. Remote login and other virtual terminals keep their
 existing password policies.
 
+The PAM module pulses the ThinkPad keyboard backlight through
+`/usr/lib/fprintd/kbd-pulse` while it waits for a fingerprint, restoring the
+previous brightness when verification ends. The helper does nothing if the
+backlight is unavailable. Rebuild and reinstall `fprintd-clients` with
+`./install.sh` to add the helper to an existing installation.
+
 ### Sudo from paru in Foot
 
 Run `paru -Syu` directly in Fish in the focused Foot window. The guard checks
